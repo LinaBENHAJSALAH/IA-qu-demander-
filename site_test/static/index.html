@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SurfWatch (site de test)</title>
+<style>
+  :root { --bg:#f4f7f9; --card:#fff; --ink:#14232f; --muted:#5d6b77; --line:#dde4ea;
+          --good:#1f8a4c; --mid:#b7791f; --bad:#c53030; --accent:#0b6e99; --flash:#fff3bf; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f171e; --card:#17222c; --ink:#e6edf3; --muted:#93a1ad; --line:#26343f;
+            --good:#48bb78; --mid:#ecc94b; --bad:#fc8181; --accent:#4fb3e0; --flash:#3d3a1a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:20px 16px 8px; max-width:1200px; margin:auto; }
+  h1 { margin:0; font-size:22px; } header p { margin:4px 0 0; color:var(--muted); }
+  main { max-width:1200px; margin:auto; padding:8px 16px 32px; display:grid; gap:16px;
+         grid-template-columns: 1fr; }
+  @media (min-width: 900px) { main { grid-template-columns: 1.3fr 1fr; } }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  h2 { margin:0 0 10px; font-size:16px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { text-align:left; padding:6px 4px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; }
+  .q { font-weight:600; } .bonne { color:var(--good); } .moyenne { color:var(--mid); } .mauvaise { color:var(--bad); }
+  .alert { color:var(--bad); font-size:13px; }
+  .new { animation: flash 3s ease-out; }
+  @keyframes flash { from { background:var(--flash); } to { background:transparent; } }
+  .empty { color:var(--muted); font-style:italic; }
+  .live { font-size:12px; color:var(--accent); }
+  .wrap { overflow-x:auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🏄 SurfWatch <span class="live">● en direct</span></h1>
+  <p>Site de test : activité des surfeurs et exposition au milieu (remplaçant temporaire du site national)</p>
+</header>
+<main>
+  <section>
+    <h2>Spots et qualité du milieu</h2>
+    <div class="wrap"><table id="spots"><thead><tr><th>Spot</th><th>Région</th><th>Eau</th><th>Alertes</th></tr></thead><tbody></tbody></table></div>
+  </section>
+  <section>
+    <h2>Dernières sessions enregistrées</h2>
+    <div class="wrap"><table id="sessions"><thead><tr><th>Date</th><th>Surfeur</th><th>Spot</th><th>Durée</th></tr></thead><tbody></tbody></table></div>
+  </section>
+  <section style="grid-column: 1 / -1">
+    <h2>Signalements de pollution</h2>
+    <div class="wrap"><table id="reports"><thead><tr><th>Reçu le</th><th>Spot</th><th>Type</th><th>Description</th><th>Statut</th></tr></thead><tbody></tbody></table></div>
+  </section>
+</main>
+<script>
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const seen = { sessions: new Set(), reports: new Set() };
+  let first = true;
+
+  function fill(id, rows, empty) {
+    document.querySelector(`#${id} tbody`).innerHTML =
+      rows.length ? rows.join('') : `<tr><td colspan="5" class="empty">${empty}</td></tr>`;
+  }
+  function cls(set, key) { const isNew = !first && !set.has(key); set.add(key); return isNew ? ' class="new"' : ''; }
+
+  async function refresh() {
+    try {
+      const [spots, sessions, reports] = await Promise.all(
+        ['/api/spots', '/api/sessions/recent', '/api/reports'].map(u => fetch(u).then(r => r.json())));
+      const details = await Promise.all(spots.map(s => fetch('/api/spots/' + s.id).then(r => r.json())));
+      const names = Object.fromEntries(spots.map(s => [s.id, s.name]));
+      fill('spots', details.map(s => `<tr><td>${esc(s.name)}</td><td>${esc(s.region)}</td>
+        <td class="q ${esc(s.conditions.water_quality)}">${esc(s.conditions.water_quality)} <small>(${esc(s.conditions.e_coli)} E. coli)</small></td>
+        <td class="alert">${s.conditions.alerts.map(esc).join('<br>')}</td></tr>`), 'Aucun spot');
+      fill('sessions', sessions.map(s => `<tr${cls(seen.sessions, s.id)}><td>${esc(s.date)}</td><td>${esc(s.surfer_id)}</td>
+        <td>${esc(names[s.spot_id] || s.spot_id)}</td><td>${esc(s.duration_min)} min</td></tr>`), 'Aucune session');
+      fill('reports', reports.map(r => `<tr${cls(seen.reports, r.id)}><td>${esc(r.created_at.replace('T', ' '))}</td>
+        <td>${esc(names[r.spot_id] || r.spot_id)}</td><td>${esc(r.type)}</td><td>${esc(r.description)}</td><td>${esc(r.status)}</td></tr>`),
+        'Aucun signalement pour l\'instant');
+      first = false;
+    } catch (e) { console.error(e); }
+  }
+  refresh(); setInterval(refresh, 3000);
+</script>
+</body>
+</html>
