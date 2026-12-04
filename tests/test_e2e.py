@@ -1,14 +1,17 @@
 """Test de bout en bout : un vrai client MCP parle au serveur, qui parle au site.
 
-Prérequis : le site de test tourne (uvicorn site_test.app:app --port 8001).
-  python tests/test_e2e.py            -> transport stdio
-  python tests/test_e2e.py --http URL TOKEN  -> transport HTTP (serveur déjà lancé)
+Prérequis : le site de test tourne ET vient d'être (re)démarré (données neuves) :
+  .venv/bin/uvicorn site_test.app:app --port 8001
+
+  python tests/test_e2e.py                       -> transport stdio
+  python tests/test_e2e.py --http URL TOKEN      -> transport HTTP (serveur MCP déjà lancé)
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from datetime import date, timedelta
 from pathlib import Path
@@ -17,6 +20,12 @@ import httpx
 from mcp import Client, StdioServerParameters
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from site_test.data import DEMO_ACCOUNTS  # noqa: E402  (comptes de démo du site de test)
+
+SITE = os.environ.get("SITE_API_URL", "http://127.0.0.1:8001")
+S1_PASSWORD, S1_AGENT = DEMO_ACCOUNTS["s1"]
+S2_PASSWORD, S2_AGENT = DEMO_ACCOUNTS["s2"]
 ok = fail = 0
 
 
@@ -34,9 +43,15 @@ def data(res) -> dict:
     return res.structured_content or json.loads(text(res))
 
 
+async def human_login(http: httpx.AsyncClient, pseudo: str, password: str) -> int:
+    r = await http.post(f"{SITE}/api/login", json={"pseudo": pseudo, "password": password})
+    return r.status_code
+
+
 async def run(client: Client) -> None:
     tools = {t.name for t in (await client.list_tools()).tools}
     check("8 tools exposés", len(tools) == 8, str(tools))
+    check("aucun tool ne permet à l'IA de confirmer", not any("confirm" in t for t in tools), str(tools))
 
     print("Lecture")
     r = await client.call_tool("search_surf_spots", {"region": "Landes"})
@@ -47,8 +62,8 @@ async def run(client: Client) -> None:
     check("get_spot_conditions", not r.is_error and data(r)["conditions"]["water_quality"] == "mauvaise", text(r)[:200])
     r = await client.call_tool("get_my_exposure_summary", {"days": 30})
     d = data(r)
-    check("bilan d'exposition", not r.is_error and d["nb_sessions"] >= 8 and d["niveau_de_risque"] in ("modéré", "élevé"),
-          text(r)[:200])
+    check("bilan d'exposition (identité donnée par le site)",
+          not r.is_error and d["nb_sessions"] >= 8 and d["niveau_de_risque"] in ("modéré", "élevé"), text(r)[:200])
     r = await client.call_tool("recommend_safe_spots", {"level": "débutant"})
     d = data(r)
     check("recommandation : Biarritz à éviter", any("Biarritz" in x["nom"] for x in d["a_eviter"]), text(r)[:300])
@@ -60,7 +75,7 @@ async def run(client: Client) -> None:
     check("spot_id avec traversée de chemin refusé", r.is_error, text(r)[:200])
     check("message d'erreur guide l'IA", "search_surf_spots" in text(r), text(r)[:200])
     log = (ROOT / "logs" / "audit.jsonl").read_text(encoding="utf-8").splitlines()
-    last = [json.loads(l) for l in log[-20:] if "../../admin" in l]
+    last = [json.loads(line) for line in log[-20:] if "../../admin" in line]
     check("tentative ../../admin inscrite dans l'audit", bool(last) and last[-1]["outcome"] == "refusé", str(last[-1:]))
     r = await client.call_tool("get_spot_conditions", {"spot_id": "inexistant"})
     check("spot inconnu -> erreur claire", r.is_error and "introuvable" in text(r), text(r)[:200])
@@ -82,35 +97,59 @@ async def run(client: Client) -> None:
     day = date.today().isoformat()
     r = await client.call_tool("log_surf_session", {"spot_id": "seignosse-les-bourdaines", "session_date": day, "duration_minutes": 75})
     check("log_surf_session écrit sur le site", not r.is_error and data(r)["session"]["id"].startswith("sess-"), text(r)[:200])
+    check("la session est attribuée au surfeur du jeton", not r.is_error and data(r)["session"]["surfer_id"] == "s1", text(r)[:200])
     r = await client.call_tool("log_surf_session", {"spot_id": "seignosse-les-bourdaines", "session_date": day, "duration_minutes": 75})
-    check("doublon refusé", r.is_error and "doublon" in text(r), text(r)[:200])
+    check("doublon refusé par le backend", r.is_error and "doublon" in text(r), text(r)[:200])
 
-    print("Action sensible en 2 étapes")
-    r = await client.call_tool("confirm_pollution_report", {"confirmation_token": "CONF-DEADBEEF"})
-    check("confirmation sans préparation refusée", r.is_error, text(r)[:200])
+    print("Action sensible : confirmation par l'humain SUR LE SITE")
     r = await client.call_tool("prepare_pollution_report", {
         "spot_id": "lacanau-ocean", "pollution_type": "dechets", "description": "Granulés plastiques au nord de la plage"})
-    token = data(r)["jeton_confirmation"]
-    check("prepare n'envoie rien", "EN ATTENTE" in data(r)["statut"])
-    r = await client.call_tool("confirm_pollution_report", {"confirmation_token": token})
-    check("confirm envoie le signalement", not r.is_error and data(r)["signalement"]["id"].startswith("rep-"), text(r)[:200])
-    r = await client.call_tool("confirm_pollution_report", {"confirmation_token": token})
-    check("jeton à usage unique", r.is_error and "inconnu" in text(r), text(r)[:200])
+    rep_id = data(r)["signalement"]["id"] if not r.is_error else ""
+    check("l'IA prépare : signalement créé EN ATTENTE", not r.is_error and "EN ATTENTE" in data(r)["statut"], text(r)[:200])
+    r = await client.call_tool("check_pollution_report_status", {"report_id": rep_id})
+    check("statut vu par l'IA : en_attente_confirmation", data(r)["statut"] == "en_attente_confirmation", text(r)[:200])
+
+    async with httpx.AsyncClient(timeout=10) as agent:
+        res = await agent.post(f"{SITE}/api/reports/{rep_id}/confirm", headers={"Authorization": f"Bearer {S1_AGENT}"})
+        check("le jeton d'agent NE PEUT PAS confirmer (403)", res.status_code == 403, f"{res.status_code} {res.text[:120]}")
+
+    async with httpx.AsyncClient(timeout=10) as marie:  # un autre surfeur, connecté au site
+        await human_login(marie, "marie_wave", S2_PASSWORD)
+        res = await marie.post(f"{SITE}/api/reports/{rep_id}/confirm")
+        check("un autre surfeur ne peut pas confirmer (403)", res.status_code == 403, f"{res.status_code}")
+
+    async with httpx.AsyncClient(timeout=10) as human:
+        check("mauvais mot de passe refusé (401)", await human_login(human, "alex_ride", "pas-le-bon") == 401)
+        check("connexion de l'humain sur le site", await human_login(human, "alex_ride", S1_PASSWORD) == 200)
+        res = await human.post(f"{SITE}/api/reports/{rep_id}/confirm")
+        check("l'humain connecté confirme (200)", res.status_code == 200 and res.json()["status"] == "confirmé", res.text[:150])
+        res = await human.post(f"{SITE}/api/reports/{rep_id}/confirm")
+        check("double confirmation impossible (409)", res.status_code == 409, f"{res.status_code}")
+
+    r = await client.call_tool("check_pollution_report_status", {"report_id": rep_id})
+    check("l'IA voit le signalement confirmé", data(r)["statut"] == "confirmé", text(r)[:200])
     r = await client.call_tool("prepare_pollution_report", {
         "spot_id": "lacanau-ocean", "pollution_type": "dechets", "description": "Encore des granulés plastiques"})
-    check("signalement en double refusé dès la préparation", r.is_error and "Doublon" in text(r), text(r)[:200])
-    report = {"spot_id": "la-torche", "pollution_type": "algues", "description": "Algues vertes sur le haut de plage"}
-    t1 = data(await client.call_tool("prepare_pollution_report", report))["jeton_confirmation"]
-    t2 = data(await client.call_tool("prepare_pollution_report", report))["jeton_confirmation"]
-    r1 = await client.call_tool("confirm_pollution_report", {"confirmation_token": t1})
-    r2 = await client.call_tool("confirm_pollution_report", {"confirmation_token": t2})
-    check("2 préparations identiques : une seule confirmée", not r1.is_error and r2.is_error and "Doublon" in text(r2),
-          text(r2)[:200])
+    check("signalement en double refusé par le backend", r.is_error and "Doublon" in text(r), text(r)[:200])
+
+    print("Sécurité : autorisation vérifiée par le backend")
+    async with httpx.AsyncClient(timeout=10) as http:
+        res = await http.get(f"{SITE}/api/surfers/s2/sessions", headers={"Authorization": f"Bearer {S1_AGENT}"})
+        check("l'agent de s1 ne peut pas lire les sessions de s2 (403)", res.status_code == 403, f"{res.status_code}")
+        res = await http.post(f"{SITE}/api/sessions", json={"spot_id": "lacanau-ocean", "date": day, "duration_min": 30})
+        check("écriture sans jeton refusée (401)", res.status_code == 401, f"{res.status_code}")
+        res = await http.post(f"{SITE}/api/sessions", headers={"Authorization": "Bearer faux-jeton"},
+                              json={"spot_id": "lacanau-ocean", "date": day, "duration_min": 30})
+        check("faux jeton refusé (401)", res.status_code == 401, f"{res.status_code}")
+        res = await http.post(f"{SITE}/api/sessions", headers={"Authorization": f"Bearer {S2_AGENT}"},
+                              json={"spot_id": "lacanau-ocean", "surfer_id": "s1", "date": day, "duration_min": 30})
+        check("impossible d'écrire pour un autre surfeur en trichant sur surfer_id",
+              res.status_code == 201 and res.json()["surfer_id"] == "s2", res.text[:150])
 
     print("Sécurité : rate limiting des écritures")
     limited = False
     for _ in range(30):
-        r = await client.call_tool("confirm_pollution_report", {"confirmation_token": "CONF-00000000"})
+        r = await client.call_tool("log_surf_session", {"spot_id": "lacanau-ocean", "session_date": tomorrow, "duration_minutes": 60})
         if "Trop d'appels" in text(r):
             limited = True
             break
@@ -129,16 +168,14 @@ async def main() -> None:
         print(f"== Transport HTTP : {url}")
         async with httpx.AsyncClient(timeout=10) as h:
             r = await h.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-            check("requête sans jeton -> 401", r.status_code == 401, str(r.status_code))
-        from mcp.client.streamable_http import streamable_http_client
+            check("requête MCP sans jeton -> 401", r.status_code == 401, str(r.status_code))
         import httpx2  # client HTTP utilisé par le SDK MCP v2
-        from mcp.client._transport import Transport  # noqa: F401  (vérifie l'API)
+        from mcp.client.streamable_http import streamable_http_client
         http = httpx2.AsyncClient(headers={"Authorization": f"Bearer {token}"}, timeout=30)
         async with Client(streamable_http_client(url, http_client=http)) as client:
             await run(client)
     else:
         print("== Transport stdio")
-        import os
         env = dict(os.environ, MCP_WRITE_PER_MIN="12")
         params = StdioServerParameters(command=sys.executable, args=["-m", "mcp_server"], cwd=str(ROOT), env=env)
         async with Client(params) as client:

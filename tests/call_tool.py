@@ -8,8 +8,8 @@ Exemples :
   python tests/call_tool.py get_spot_conditions '{"spot_id": "anglet-chambre-d-amour"}'
   python tests/call_tool.py get_my_exposure_summary '{"days": 30}'
 
-Enchaîner des appels dans le même serveur ($JETON = dernier jeton de confirmation reçu) :
-  python tests/call_tool.py prepare_pollution_report '{"spot_id": "lacanau-ocean", "pollution_type": "dechets", "description": "Granulés plastiques"}' confirm_pollution_report '{"confirmation_token": "$JETON"}'
+Enchaîner des appels dans le même serveur : NOM '{json}' NOM '{json}' ...
+  python tests/call_tool.py prepare_pollution_report '{"spot_id": "lacanau-ocean", "pollution_type": "dechets", "description": "Granulés plastiques"}' check_pollution_report_status '{"report_id": "rep-0001"}'
 """
 
 from __future__ import annotations
@@ -40,22 +40,14 @@ async def main() -> None:
                 print(f"  - {p.name}")
             return
         # Plusieurs appels possibles dans le MÊME serveur : NOM '{json}' NOM '{json}' ...
-        # « $JETON » est remplacé par le dernier jeton_confirmation reçu.
-        argv, token = sys.argv[1:], None
+        argv = sys.argv[1:]
         for i in range(0, len(argv), 2):
             name = argv[i]
             raw = argv[i + 1] if i + 1 < len(argv) else "{}"
-            if token:
-                raw = raw.replace("$JETON", token)
             res = await client.call_tool(name, json.loads(raw))
             print(f"\n>>> {name}  {'❌ ERREUR' if res.is_error else '✅ OK'}")
             for c in res.content:
-                txt = getattr(c, "text", str(c))
-                print(txt)
-                try:
-                    token = json.loads(txt).get("jeton_confirmation") or token
-                except (ValueError, AttributeError):
-                    pass
+                print(getattr(c, "text", str(c)))
 
 
 if __name__ == "__main__":

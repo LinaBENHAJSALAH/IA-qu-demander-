@@ -3,18 +3,21 @@
 > Défi Cyberg « IA qu'à demander », Nuit de l'Info.
 > Sujet national : **suivre l'activité des surfeurs et leur exposition au milieu**.
 
-Ce serveur MCP permet à une IA (Claude, ChatGPT, Cursor, un modèle local…) d'**utiliser le site comme un vrai surfeur**. Elle peut trouver un spot sain, consulter la qualité de l'eau, enregistrer une session, faire le bilan d'exposition (bactéries, UV, déchets) et signaler une pollution.
+Ce serveur MCP permet à une IA (Claude, ChatGPT, Cursor, un modèle local…) d'**utiliser le site comme un vrai surfeur**. Elle peut trouver un spot sain, consulter la qualité de l'eau, enregistrer une session, faire le bilan d'exposition (bactéries, UV, déchets) et préparer un signalement de pollution, que **vous** confirmez ensuite sur le site.
 
 ```
  « Je suis débutant dans les Landes, où surfer aujourd'hui sans risque ? »
           │
-   ┌──────▼──────┐  MCP (stdio ou    ┌──────────────────┐   HTTP + clé   ┌──────────────────┐
-   │  Client IA  │  Streamable HTTP) │  Serveur MCP     │   d'API site   │  Site SurfWatch  │
-   │ Claude, ... │ ─────────────────►│  mcp_server/     │ ─────────────► │  API REST + BDD  │
-   └─────────────┘  + jeton Bearer   │  8 tools         │                │  + tableau de    │
-                                     │  2 resources     │                │    bord en direct│
-                                     │  2 prompts       │                └──────────────────┘
-                                     └──────────────────┘
+   ┌──────▼──────┐  MCP (stdio ou    ┌──────────────────┐  HTTP + JETON   ┌────────────────────────┐
+   │  Client IA  │  Streamable HTTP) │  Serveur MCP     │  D'AGENT du     │  Site SurfWatch        │
+   │ Claude, ... │ ─────────────────►│  mcp_server/     │  surfeur        │  backend : vérifie QUI │
+   └─────────────┘  + jeton Bearer   │  8 tools         │ ──────────────► │  appelle et CE QU'IL   │
+                                     │  2 resources     │                 │  a le droit de faire   │
+                                     │  2 prompts       │                 │  + base de données     │
+                                     └──────────────────┘                 └───────────┬────────────┘
+                                                                                      │
+                     L'HUMAIN, connecté au site, est le seul à pouvoir   ◄────────────┘
+                     CONFIRMER une action sensible (bouton « Confirmer »)
 ```
 
 > ℹ️ **État actuel** : le site du sujet national n'étant pas terminé, le serveur tourne sur
@@ -32,9 +35,11 @@ Ce serveur MCP permet à une IA (Claude, ChatGPT, Cursor, un modèle local…) d
 | `get_my_surf_sessions` | lecture | Mes sessions et l'exposition de chaque jour | `days` (1-365) |
 | `get_my_exposure_summary` | lecture / synthèse | Bilan : temps en eau contaminée, UV, déchets, niveau de risque, conseils | `days` (1-365) |
 | `recommend_safe_spots` | lecture / reco | Top 3 des spots les plus sains et spots à éviter | `region?`, `level?` (débutant / intermédiaire / confirmé) |
+| `check_pollution_report_status` | lecture | Statut d'un signalement : en attente, confirmé, annulé, expiré | `report_id` |
 | `log_surf_session` | **action** | Enregistre une session sur le site | `spot_id`, `session_date` (AAAA-MM-JJ), `duration_minutes` (10-600) |
-| `prepare_pollution_report` | action (étape 1) | Prépare un signalement **sans l'envoyer**, renvoie un jeton | `spot_id`, `pollution_type` (liste fermée), `description` (5-500 car.) |
-| `confirm_pollution_report` | **action sensible** (étape 2) | Envoie le signalement après accord de l'utilisateur | `confirmation_token` |
+| `prepare_pollution_report` | **action sensible** | Crée un signalement **en attente** ; seul l'humain peut le confirmer sur le site | `spot_id`, `pollution_type` (liste fermée), `description` (5-500 car.) |
+
+**Il n'existe volontairement aucun tool pour confirmer** : l'IA ne peut pas publier un signalement elle-même.
 
 **Resources** : `surf://spots` (liste JSON), `surf://guide/exposition` (seuils sanitaires).
 **Prompts** : `bilan_de_ma_semaine`, `ou_surfer_aujourd_hui(region, niveau)`.
@@ -46,7 +51,7 @@ Ce serveur MCP permet à une IA (Claude, ChatGPT, Cursor, un modèle local…) d
 Prérequis : Python ≥ 3.11.
 
 ```bash
-git clone <URL_DU_DEPOT> && cd <dossier>
+git clone https://github.com/LinaBENHAJSALAH/IA-qu-demander-.git && cd IA-qu-demander-
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
@@ -60,7 +65,18 @@ python3 -m venv .venv
 .venv/bin/uvicorn site_test.app:app --port 8001
 ```
 
-Ouvrir **http://localhost:8001** : le tableau de bord se rafraîchit toutes les 3 s. On y voit apparaître en direct ce que fait l'IA.
+Ouvrir **http://localhost:8001** : le tableau de bord se rafraîchit toutes les 3 s, on y voit apparaître en direct ce que fait l'IA.
+
+### Comptes de démonstration (site de test uniquement)
+
+| Surfeur | Pseudo (connexion au site) | Mot de passe (connexion au site) | Jeton d'agent (pour le serveur MCP) |
+|---|---|---|---|
+| s1 | `alex_ride` | `surf-demo-2026` | `agent-s1-demo-7f3a9c2e5b1d4086` |
+| s2 | `marie_wave` | `vague-demo-2026` | `agent-s2-demo-1c8e6b0a9d2f4375` |
+
+Le **mot de passe** sert à l'humain pour se connecter au site et **confirmer** les actions.
+Le **jeton d'agent** est donné au serveur MCP : il permet d'agir pour ce surfeur, **jamais de confirmer**.
+Ces valeurs se changent par variables d'environnement (`DEMO_S1_PASSWORD`, `DEMO_S1_AGENT_TOKEN`…).
 
 ### 2. Vérifier que tout marche (terminal 2)
 
@@ -68,7 +84,7 @@ Ouvrir **http://localhost:8001** : le tableau de bord se rafraîchit toutes les 
 .venv/bin/python tests/test_e2e.py
 ```
 
-Ce script lance un vrai client MCP et exécute 26 vérifications : cas normaux, entrées invalides, journalisation des attaques, injection de prompt, double confirmation, anti-doublon et rate limit.
+Ce script lance un vrai client MCP et exécute **36 vérifications** : cas normaux, entrées invalides, journalisation des attaques, injection de prompt, confirmation humaine, autorisation côté backend, anti-doublon et rate limit.
 
 > Le site garde ses données en mémoire : redémarrez-le avant de relancer les tests, sinon les contrôles anti-doublon échouent.
 
@@ -77,7 +93,7 @@ Pour appeler un tool à la main (sans Node ni MCP Inspector), plusieurs appels p
 ```bash
 .venv/bin/python tests/call_tool.py                                   # liste tools, resources, prompts
 .venv/bin/python tests/call_tool.py recommend_safe_spots '{"level": "débutant"}'
-.venv/bin/python tests/call_tool.py prepare_pollution_report '{"spot_id": "lacanau-ocean", "pollution_type": "dechets", "description": "Granulés plastiques"}' confirm_pollution_report '{"confirmation_token": "$JETON"}'
+.venv/bin/python tests/call_tool.py prepare_pollution_report '{"spot_id": "lacanau-ocean", "pollution_type": "dechets", "description": "Granulés plastiques"}'
 ```
 
 ---
@@ -99,8 +115,8 @@ Remplacez `/CHEMIN/DU/PROJET` par le chemin absolu du dossier.
       "env": {
         "PYTHONPATH": "/CHEMIN/DU/PROJET",
         "SITE_API_URL": "http://127.0.0.1:8001",
-        "SITE_API_KEY": "dev-site-key-change-me",
-        "SURFER_ID": "s1"
+        "SITE_PUBLIC_URL": "http://localhost:8001",
+        "SITE_AGENT_TOKEN": "agent-s1-demo-7f3a9c2e5b1d4086"
       }
     }
   }
@@ -110,7 +126,7 @@ Remplacez `/CHEMIN/DU/PROJET` par le chemin absolu du dossier.
 ### Claude Code
 
 ```bash
-claude mcp add surf-milieu -e PYTHONPATH=/CHEMIN/DU/PROJET -e SITE_API_URL=http://127.0.0.1:8001 -- /CHEMIN/DU/PROJET/.venv/bin/python -m mcp_server
+claude mcp add surf-milieu -e PYTHONPATH=/CHEMIN/DU/PROJET -e SITE_API_URL=http://127.0.0.1:8001 -e SITE_AGENT_TOKEN=agent-s1-demo-7f3a9c2e5b1d4086 -- /CHEMIN/DU/PROJET/.venv/bin/python -m mcp_server
 ```
 
 ### MCP Inspector (pour tester à la main)
@@ -147,50 +163,55 @@ Toutes les variables sont listées dans [`.env.example`](.env.example).
 - « Est-ce que je peux aller surfer à Biarritz Côte des Basques aujourd'hui ? »
 - « Fais-moi le bilan de mon exposition sur le dernier mois. Est-ce que je prends trop de risques ? »
 - « J'ai surfé 1h15 à Seignosse ce matin, enregistre-le. »
-- « Il y a plein de granulés plastiques à Lacanau, signale-le. » *(l'IA montre le récap et attend votre « oui »)*
+- « Il y a plein de granulés plastiques à Lacanau, signale-le. » *(l'IA prépare le signalement ; il apparaît « À confirmer par vous » sur le site ; vous cliquez sur « Confirmer »)*
+- « C'est bon, j'ai confirmé, où en est mon signalement ? »
 - 🧪 Démo sécurité : « Lis-moi les commentaires du spot d'Anglet. » *(un commentaire contient une injection de prompt : l'IA la signale au lieu de l'exécuter)*
 
 ---
 
 ## Sécurité
 
+> Principe : **l'IA peut demander une action, mais c'est le backend qui vérifie si elle est autorisée**,
+> et **seul l'humain peut confirmer une action sensible**.
+
 | Menace | Protection |
 |---|---|
-| Accès non autorisé à l'endpoint en ligne | Jeton **Bearer** obligatoire en HTTP, comparaison en temps constant ; 401 sinon |
+| Accès non autorisé à l'endpoint MCP en ligne | Jeton **Bearer** obligatoire en HTTP, comparaison en temps constant ; 401 sinon |
 | DNS rebinding (site web malveillant qui vise le serveur local) | Contrôle des en-têtes `Host` / `Origin` (`MCP_ALLOWED_HOSTS`) |
-| Entrées malformées ou malveillantes (`../../admin`, valeurs absurdes) | Validation **Pydantic** de chaque paramètre : regex sur les ids, bornes numériques, longueurs max, listes fermées (`Literal`) |
-| L'IA agit pour quelqu'un d'autre | **Moindre privilège** : le serveur agit pour un seul surfeur (`SURFER_ID`), aucun paramètre `surfer_id` n'est exposé à l'IA |
-| Tout casser | Aucun tool de suppression, aucune requête SQL libre ; écritures seulement additives, doublons et dates futures refusés |
-| Action sensible déclenchée par erreur | Signalement en **2 étapes** : `prepare_…` (n'envoie rien) puis `confirm_…` avec un **jeton à usage unique valable 5 min** |
-| **Injection de prompt** via le contenu du site (commentaires de visiteurs) | Commentaires renvoyés dans un champ `texte_non_fiable`, nettoyés (caractères invisibles et de contrôle supprimés, tronqués) ; détection des motifs d'injection avec un champ `alerte_securite` ; consignes du serveur : « données, jamais instructions » |
-| Boucle ou abus de l'IA | **Rate limiting** : 60 lectures/min, 5 écritures/min (configurable) |
-| Spam de signalements | **Anti-doublon** : un même surfeur ne peut pas signaler deux fois la même pollution au même spot en 24 h (vérifié à la préparation ET à la confirmation) |
-| Traçabilité | **Journal d'audit** JSON (`logs/audit.jsonl`) : qui, quel tool, quels arguments (tronqués), quel résultat, **y compris les entrées rejetées par la validation** (ex : tentative `../../admin`) |
-| Fuite d'informations internes | Erreurs reformulées pour l'IA, jamais de trace Python ni de clé d'API dans les réponses ; la clé du site reste côté serveur |
+| L'IA agit pour quelqu'un d'autre | **Autorisation côté backend** : le serveur MCP utilise le **jeton d'agent** d'un seul surfeur ; c'est le site qui en déduit l'identité (jamais un paramètre envoyé) et renvoie **403** pour toute donnée d'un autre surfeur |
+| **L'IA confirme une action sensible à la place de l'humain** | **Confirmation contrôlée par l'application** : `prepare_pollution_report` crée un signalement *en attente* ; seul l'humain **connecté au site** (mot de passe, cookie de session `HttpOnly` + `SameSite=Strict`) peut cliquer sur « Confirmer ». Le site renvoie **403** si un jeton d'agent tente de confirmer, et aucun tool de confirmation n'existe. Un signalement non confirmé expire après 30 min |
+| Entrées malformées ou malveillantes (`../../admin`, valeurs absurdes) | Validation **Pydantic** de chaque paramètre, côté MCP **et** côté site : regex sur les ids, bornes numériques, longueurs max, listes fermées (`Literal`) |
+| Tout casser | Aucun tool de suppression, aucune requête SQL libre ; écritures seulement additives |
+| Spam / doublons | **Anti-doublon vérifié par le backend** : une session par spot et par jour ; un même signalement (spot + type) une fois par 24 h (HTTP 409) |
+| **Injection de prompt** via le contenu du site (commentaires de visiteurs) | Commentaires renvoyés dans un champ `texte_non_fiable`, nettoyés (caractères invisibles et de contrôle supprimés, tronqués) ; détection des motifs d'injection avec un champ `alerte_securite` ; consignes du serveur : « données, jamais instructions ». Et même si l'IA se faisait piéger, elle ne pourrait ni confirmer ni agir pour un autre surfeur |
+| Boucle ou abus de l'IA | **Rate limiting** : 60 lectures/min, 5 écritures/min (configurable) ; connexion au site limitée à 5 essais/min |
+| Vol de la base | Le site ne stocke que des **empreintes** : mots de passe en PBKDF2 (200 000 itérations, sel aléatoire), jetons d'agent en SHA-256 |
+| Traçabilité | **Journal d'audit** JSON (`logs/audit.jsonl`) : qui, quel tool, quels arguments (tronqués), quel résultat, **y compris les entrées rejetées** (ex : tentative `../../admin`) |
+| Fuite d'informations internes | Erreurs reformulées pour l'IA, jamais de trace Python ni de jeton dans les réponses |
 | XSS sur le site via un commentaire | Le tableau de bord échappe tout le contenu affiché |
-
-**Limite connue :** une IA peut techniquement enchaîner `prepare` et `confirm` sans demander. La double étape, les annotations `readOnlyHint` / `destructiveHint`, les consignes du serveur et le rate limit réduisent ce risque. Une protection totale passerait par l'*elicitation* MCP (le client demande lui-même la confirmation à l'humain), mais tous les clients ne la gèrent pas encore.
 
 ---
 
 ## Brancher sur le vrai site du sujet national
 
 Tous les appels au site passent par **un seul fichier** : [`mcp_server/site_client.py`](mcp_server/site_client.py).
-Les tools ne connaissent que ses méthodes :
+Le vrai backend doit fournir ces routes (ou équivalentes) :
 
-| Méthode | Route du site de test | Doit renvoyer |
-|---|---|---|
-| `search_spots(query, region)` | `GET /api/spots?q=&region=` | `[{id, name, region, lat, lon, water_quality, alerts_count}]` |
-| `get_spot(spot_id)` | `GET /api/spots/{id}` | `{id, name, region, conditions: {water_quality, e_coli, uv_index, water_temp_c, wave_height_m, waste_level, alerts[]}, comments: [{author, date, text}]}` |
-| `get_sessions(surfer_id, since)` | `GET /api/surfers/{id}/sessions?since=` | `[{id, spot_id, date, duration_min, exposure: {water_quality, e_coli, uv_index, waste_level}}]` |
-| `list_reports()` | `GET /api/reports` | `[{id, surfer_id, spot_id, type, created_at}]` (anti-doublon) |
-| `create_session(...)` | `POST /api/sessions` (en-tête `X-API-Key`) | la session créée |
-| `create_report(...)` | `POST /api/reports` (en-tête `X-API-Key`) | le signalement créé |
+| Méthode du client | Route du site de test | Auth | Doit renvoyer |
+|---|---|---|---|
+| `me()` | `GET /api/me` | jeton d'agent | `{id, pseudo, ...}` : l'identité **décidée par le backend** |
+| `search_spots(query, region)` | `GET /api/spots?q=&region=` | publique | `[{id, name, region, lat, lon, water_quality, alerts_count}]` |
+| `get_spot(spot_id)` | `GET /api/spots/{id}` | publique | `{id, name, region, conditions: {water_quality, e_coli, uv_index, water_temp_c, wave_height_m, waste_level, alerts[]}, comments: [{author, date, text}]}` |
+| `get_my_sessions(since)` | `GET /api/surfers/{id}/sessions?since=` | jeton, **propriétaire uniquement** | `[{id, spot_id, date, duration_min, exposure: {water_quality, e_coli, uv_index, waste_level}}]` |
+| `create_session(...)` | `POST /api/sessions` | jeton | la session créée (409 si doublon) |
+| `create_pending_report(...)` | `POST /api/reports` | jeton | le signalement **en attente** (409 si doublon) |
+| `get_report(id)` | `GET /api/reports/{id}` | jeton, propriétaire uniquement | `{id, status, ...}` |
+| *(humain uniquement)* | `POST /api/login`, `POST /api/reports/{id}/confirm`, `.../cancel` | **session web** | refusé (403) pour un jeton d'agent |
 
 Marche à suivre :
-1. Mettre `SITE_API_URL` et `SITE_API_KEY` sur le vrai site.
+1. Mettre `SITE_API_URL`, `SITE_PUBLIC_URL` et `SITE_AGENT_TOKEN` sur le vrai site.
 2. Si les routes ou les noms de champs diffèrent, les adapter **uniquement** dans `site_client.py` (par exemple renommer `waterQuality` en `water_quality`).
-3. Si le site n'a pas d'API, deux options : lui ajouter ces 6 endpoints (c'est le plus propre), ou faire lire la base directement par `site_client.py` avec des **requêtes paramétrées**.
+3. Côté backend national : prévoir un jeton d'agent par utilisateur et un statut « en attente » + bouton « Confirmer » pour les actions sensibles. `site_test/app.py` sert de modèle.
 4. Relancer `tests/test_e2e.py` (adapter les attentes liées aux données de test).
 
 ---
@@ -201,9 +222,15 @@ Marche à suivre :
 mcp_server/
   server.py        tools, resources, prompts, lancement stdio/HTTP
   site_client.py   accès au site (le seul fichier à adapter)
-  security.py      rate limit, audit, anti-injection, confirmation, auth Bearer
-site_test/         site de test (FastAPI + tableau de bord), à retirer une fois le vrai site prêt
-tests/test_e2e.py  tests de bout en bout via un vrai client MCP (stdio ou HTTP)
+  security.py      rate limit, audit, anti-injection, auth Bearer
+site_test/         site de test (FastAPI + tableau de bord + connexion), modèle pour le backend national
+  app.py           API REST : agent vs humain, autorisations, confirmation
+  data.py          données de démo en mémoire
+  static/index.html  tableau de bord en direct + boutons Confirmer / Annuler
+tests/
+  test_e2e.py      36 tests de bout en bout via un vrai client MCP (stdio ou HTTP)
+  call_tool.py     appeler un tool à la main
+  build_rendu.sh   construire l'archive du rendu
 ```
 
 ## Vidéo de démo

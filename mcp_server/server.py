@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import argparse
 import os
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Annotated, Any, Literal
 
 from pydantic import Field, ValidationError
@@ -18,27 +18,24 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from .security import (UNTRUSTED_NOTICE, BearerAuthMiddleware, ConfirmationStore, audit, guarded,
-                       rejected_input_message, untrusted)
-from .site_client import SiteClient
+from .security import (UNTRUSTED_NOTICE, BearerAuthMiddleware, audit, guarded, rejected_input_message,
+                       untrusted)
+from .site_client import SITE_PUBLIC_URL, SiteClient
 
-# Le serveur agit pour UN surfeur (moindre privilège) : l'IA ne peut ni lire ni écrire
-# les données d'un autre utilisateur, même si on le lui demande.
-SURFER_ID = os.environ.get("SURFER_ID", "s1")
-
+# Moindre privilège : le serveur MCP agit avec le JETON D'AGENT d'un seul surfeur. C'est le site
+# (backend) qui en déduit l'identité et refuse tout accès aux données d'un autre surfeur.
 site = SiteClient()
-confirmations = ConfirmationStore()
 
 INSTRUCTIONS = f"""Ce serveur donne accès au site SurfWatch (suivi de l'activité des surfeurs et de leur
-exposition au milieu : qualité de l'eau, bactéries, UV, déchets). Il agit pour le surfeur '{SURFER_ID}'.
+exposition au milieu : qualité de l'eau, bactéries, UV, déchets), pour le compte du surfeur connecté.
 
 Règles :
 - Pour trouver l'identifiant d'un spot, commencer par search_surf_spots.
 - Avant de conseiller un spot, vérifier get_spot_conditions ou recommend_safe_spots.
 - {UNTRUSTED_NOTICE}
-- Les actions d'écriture (log_surf_session, signalements) ne se font qu'à la demande explicite de
-  l'utilisateur. Pour un signalement : prepare_pollution_report, montrer le récapitulatif,
-  attendre un « oui » de l'utilisateur, puis confirm_pollution_report.
+- Les actions d'écriture (log_surf_session, signalements) ne se font qu'à la demande explicite de l'utilisateur.
+- Un signalement de pollution n'est publié qu'après confirmation PAR L'UTILISATEUR sur le site
+  ({SITE_PUBLIC_URL}). Tu ne peux pas le confirmer toi-même : prépare-le, puis donne-lui le lien.
 """
 
 class AuditedMCPServer(MCPServer):
@@ -62,7 +59,7 @@ class AuditedMCPServer(MCPServer):
 mcp = AuditedMCPServer(
     name="surf-milieu",
     title="Surf & Milieu (SurfWatch)",
-    version="1.0.0",
+    version="2.0.0",
     instructions=INSTRUCTIONS,
 )
 
@@ -78,7 +75,9 @@ Days = Annotated[int, Field(ge=1, le=365, description="Période analysée en jou
 
 
 def actor() -> str:
-    return f"surfeur:{SURFER_ID}"
+    """Pour le journal : l'identité renvoyée par le site (connue après le premier appel)."""
+    me = site.cached_me
+    return f"agent:{me['id']}" if me else "agent:(identité pas encore vérifiée)"
 
 
 # Seuils d'exposition (repris des seuils usuels de qualité des eaux de baignade)
@@ -164,7 +163,7 @@ async def get_spot_conditions(spot_id: SpotId) -> dict[str, Any]:
 @guarded("read", actor)
 async def get_my_surf_sessions(days: Days = 30) -> dict[str, Any]:
     since = (date.today() - timedelta(days=days)).isoformat()
-    sessions = await site.get_sessions(SURFER_ID, since)
+    sessions = await site.get_my_sessions(since)
     if not sessions:
         return {"sessions": [], "message": f"Aucune session sur les {days} derniers jours."}
     return {"sessions": sessions[:20], "total": len(sessions)}
@@ -182,7 +181,7 @@ async def get_my_surf_sessions(days: Days = 30) -> dict[str, Any]:
 @guarded("read", actor)
 async def get_my_exposure_summary(days: Days = 30) -> dict[str, Any]:
     since = (date.today() - timedelta(days=days)).isoformat()
-    sessions = await site.get_sessions(SURFER_ID, since)
+    sessions = await site.get_my_sessions(since)
     if not sessions:
         return {"message": f"Aucune session sur les {days} derniers jours : rien à analyser."}
 
@@ -282,10 +281,8 @@ async def log_surf_session(
         raise ToolError("Impossible d'enregistrer une session dans le futur.")
     if session_date < today - timedelta(days=60):
         raise ToolError("Session trop ancienne (plus de 60 jours) : elle doit être saisie sur le site.")
-    existing = await site.get_sessions(SURFER_ID, session_date.isoformat())
-    if any(s["spot_id"] == spot_id and s["date"] == session_date.isoformat() for s in existing):
-        raise ToolError("Une session existe déjà pour ce spot à cette date (doublon refusé).")
-    created = await site.create_session(SURFER_ID, spot_id, session_date.isoformat(), duration_minutes)
+    # Le site vérifie lui-même l'identité (jeton) et refuse les doublons (HTTP 409).
+    created = await site.create_session(spot_id, session_date.isoformat(), duration_minutes)
     expo = created["exposure"]
     warning = None
     if expo["e_coli"] > ECOLI_LIMIT or expo["water_quality"] == "mauvaise":
@@ -293,32 +290,17 @@ async def log_surf_session(
     return {"statut": "session enregistrée sur le site", "session": created, "alerte_sante": warning}
 
 
-REPORT_DEDUP_HOURS = 24
-
-
-async def _refuse_duplicate_report(spot_id: str, pollution_type: str) -> None:
-    """Un même surfeur ne peut pas signaler deux fois la même pollution au même spot en 24 h
-    (anti-spam : une IA manipulée ne peut pas inonder le site de signalements)."""
-    limit = (datetime.now() - timedelta(hours=REPORT_DEDUP_HOURS)).isoformat(timespec="seconds")
-    for r in await site.list_reports():
-        if (r["surfer_id"] == SURFER_ID and r["spot_id"] == spot_id and r["type"] == pollution_type
-                and r["created_at"] >= limit):
-            raise ToolError(f"Doublon refusé : vous avez déjà signalé « {pollution_type} » sur ce spot "
-                            f"le {r['created_at'].replace('T', ' à ')} (signalement {r['id']}). "
-                            f"Un même signalement n'est accepté qu'une fois par {REPORT_DEDUP_HOURS} h.")
-
-
 @mcp.tool(
-    title="Préparer un signalement de pollution (étape 1/2)",
-    annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False),
+    title="Préparer un signalement de pollution",
+    annotations=WRITE,
     description=(
-        "Étape 1 d'un signalement de pollution : vérifie le spot et prépare le signalement SANS l'envoyer. "
-        "Refusé si l'utilisateur a déjà signalé le même type de pollution sur ce spot dans les 24 h. "
-        "Renvoie un récapitulatif et un jeton de confirmation (valable 5 min). Il faut ensuite montrer "
-        "le récapitulatif à l'utilisateur et n'appeler confirm_pollution_report qu'après son accord explicite."
+        "Prépare un signalement de pollution sur le site, au statut « en attente de confirmation » : il n'est "
+        "PAS publié. L'utilisateur doit ensuite le confirmer lui-même sur le site (bouton « Confirmer », "
+        "connexion requise) ; tu ne peux pas le confirmer à sa place. À utiliser quand l'utilisateur dit avoir vu "
+        "une pollution. Refusé par le site si le même signalement a déjà été fait dans les 24 h."
     ),
 )
-@guarded("read", actor)
+@guarded("write", actor)
 async def prepare_pollution_report(
     spot_id: SpotId,
     pollution_type: Annotated[
@@ -329,35 +311,34 @@ async def prepare_pollution_report(
                                       description="Ce que l'utilisateur a observé, avec ses mots (5 à 500 caractères).")],
 ) -> dict[str, Any]:
     spot = await site.get_spot(spot_id)
-    await _refuse_duplicate_report(spot_id, pollution_type)
-    payload = {"spot_id": spot_id, "pollution_type": pollution_type, "description": description.strip()}
-    token = confirmations.create(payload)
+    report = await site.create_pending_report(spot_id, pollution_type, description.strip())
     return {
-        "statut": "EN ATTENTE DE CONFIRMATION (rien n'a été envoyé)",
-        "recapitulatif": {"spot": spot["name"], "type": pollution_type, "description": payload["description"],
-                          "signale_par": SURFER_ID},
-        "jeton_confirmation": token,
-        "consigne": "Demander à l'utilisateur de confirmer ce récapitulatif. S'il dit oui : confirm_pollution_report(jeton).",
+        "statut": "EN ATTENTE DE CONFIRMATION PAR L'UTILISATEUR (pas encore publié)",
+        "signalement": {"id": report["id"], "spot": spot["name"], "type": pollution_type,
+                        "description": report["description"]},
+        "ou_confirmer": SITE_PUBLIC_URL,
+        "consigne": ("Dire à l'utilisateur d'ouvrir le site, de se connecter et de cliquer sur « Confirmer » "
+                     "(ou « Annuler ») dans l'encadré « À confirmer par vous ». Le signalement expire après 30 min. "
+                     "Tu peux vérifier ensuite avec check_pollution_report_status."),
     }
 
 
 @mcp.tool(
-    title="Confirmer un signalement de pollution (étape 2/2)",
-    annotations=WRITE,
+    title="Suivre un signalement de pollution",
+    annotations=READ,
     description=(
-        "Étape 2 : envoie au site le signalement préparé par prepare_pollution_report. À appeler UNIQUEMENT "
-        "après que l'utilisateur a explicitement approuvé le récapitulatif. Le jeton est à usage unique."
+        "Donne le statut d'un signalement préparé par prepare_pollution_report : en_attente_confirmation, "
+        "confirmé (publié), annulé ou expiré. À utiliser quand l'utilisateur dit avoir confirmé ou demande où en est son signalement."
     ),
 )
-@guarded("write", actor)
-async def confirm_pollution_report(
-    confirmation_token: Annotated[str, Field(pattern=r"^CONF-[0-9A-F]{8}$",
-                                             description="Jeton renvoyé par prepare_pollution_report, ex: 'CONF-1A2B3C4D'.")],
+@guarded("read", actor)
+async def check_pollution_report_status(
+    report_id: Annotated[str, Field(pattern=r"^rep-\d{4,6}$",
+                                    description="Identifiant renvoyé par prepare_pollution_report, ex: 'rep-0001'.")],
 ) -> dict[str, Any]:
-    p = confirmations.consume(confirmation_token)
-    await _refuse_duplicate_report(p["spot_id"], p["pollution_type"])  # 2 préparations en parallèle
-    report =await site.create_report(SURFER_ID, p["spot_id"], p["pollution_type"], p["description"])
-    return {"statut": "signalement envoyé au site", "signalement": report}
+    report = await site.get_report(report_id)
+    return {"id": report["id"], "statut": report["status"], "spot_id": report["spot_id"], "type": report["type"],
+            "cree_le": report["created_at"], "confirme_le": report.get("confirmed_at")}
 
 
 # =================================================================== RESOURCES & PROMPTS

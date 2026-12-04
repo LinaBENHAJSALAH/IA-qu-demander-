@@ -13,9 +13,10 @@ Une IA (Claude, Cursor, ChatGPT…) utilise le site en langage naturel : trouver
 
 8 tools (5 lecture + 3 action), 2 resources, 2 prompts. Python, SDK MCP officiel, transports stdio et Streamable HTTP.
 
-Sécurité : jeton Bearer en HTTP, validation stricte de chaque paramètre, moindre privilège (l'IA n'agit que pour un surfeur), action sensible en 2 étapes avec jeton à usage unique, anti-doublon, rate limiting, journal d'audit (y compris les tentatives rejetées), protection contre l'injection de prompt (un commentaire piégé est présent sur le site pour la démo).
+Sécurité : « l'IA demande, le backend décide ». Le serveur MCP agit avec le jeton d'agent d'un seul surfeur ; le site en déduit l'identité et refuse (403) toute donnée d'un autre. Les actions sensibles sont créées « en attente » et seul l'humain connecté au site peut cliquer sur « Confirmer » (le site refuse la confirmation venant de l'IA, aucun tool ne le permet). Plus : jeton Bearer en HTTP, validation stricte des paramètres, anti-doublon, rate limiting, journal d'audit (y compris les attaques rejetées), protection contre l'injection de prompt (un commentaire piégé est présent sur le site pour la démo).
 
-Tester : README → installation en 3 commandes, config JSON prête pour Claude Desktop / Cursor / Claude Code, exemples de prompts, 26 tests automatiques.
+Tester : README → installation en 3 commandes, comptes de démo, config JSON prête pour Claude Desktop / Cursor / Claude Code, exemples de prompts, 36 tests automatiques.
+Compte de démo du site : alex_ride / surf-demo-2026
 Endpoint MCP : <URL>/mcp — jeton de test : <JETON_DE_DEMO>
 Vidéo : <LIEN_VIDEO>
 ```
