@@ -1,0 +1,24 @@
+# Déploiement du serveur MCP sur Render (https://render.com) : New > Blueprint > ce dépôt.
+# Le jeton MCP_AUTH_TOKEN est généré par Render (jamais écrit dans le code) :
+# le lire dans Render > surf-milieu-mcp > Environment.
+services:
+  - type: web
+    name: surf-milieu-mcp
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m mcp_server --http
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.14.4
+      - key: SITE_MODE
+        value: surfrider
+      - key: SURFRIDER_URL
+        value: https://surfrider-2046.fly.dev
+      - key: SURFRIDER_NICKNAME
+        value: team-ia-mcp
+      - key: MCP_HOST
+        value: 0.0.0.0
+      - key: MCP_AUTH_TOKEN
+        generateValue: true

@@ -148,6 +148,11 @@ claude mcp add --transport http surf-milieu http://127.0.0.1:8000/mcp --header "
 
 Sur un hébergeur (Render, Railway, Fly.io…) : `MCP_HOST=0.0.0.0`, `PORT` fourni par l'hébergeur, et `MCP_ALLOWED_HOSTS=mon-app.onrender.com`.
 
+**Render (prêt à l'emploi)** : le fichier [`render.yaml`](render.yaml) décrit tout. Sur render.com : *New → Blueprint*,
+choisir ce dépôt, valider. Render génère le jeton `MCP_AUTH_TOKEN` (à lire dans *Environment*) et l'adresse publique
+est autorisée automatiquement (`RENDER_EXTERNAL_HOSTNAME`). `GET /health` répond `ok` sans jeton (contrôle de santé,
+réveil du serveur gratuit). Tester en ligne : `python tests/test_http_surfrider.py --url https://<app>.onrender.com/mcp --token <jeton>`.
+
 | | Valeur |
 |---|---|
 | Endpoint MCP | `https://<à-compléter>/mcp` |
@@ -192,6 +197,51 @@ Toutes les variables sont listées dans [`.env.example`](.env.example).
 
 ---
 
+## Mode « Surfrider 2046 » : le site de la compétition
+
+Le même serveur se branche sur **https://surfrider-2046.fly.dev** avec `SITE_MODE=surfrider`
+(code : [`surfrider_client.py`](mcp_server/surfrider_client.py) et [`surfrider_server.py`](mcp_server/surfrider_server.py)).
+Ce site expose une API JSON sous `/api` (`spots`, `conditions`, `sessions`, `report`, `impact`), mais il n'a
+**ni comptes ni confirmation** : chaque écriture est publiée tout de suite, publiquement. Le serveur MCP ajoute donc
+la sécurité qui manque au site.
+
+| Tool | Type | Rôle |
+|---|---|---|
+| `search_surf_spots` | lecture | Spots, niveau conseillé, vagues/vent/eau du jour |
+| `get_spot_conditions` | lecture | Détail d'un spot, combinaison conseillée, indice santé surf, observations récentes (encadrées) |
+| `recommend_spots` | lecture / reco | Top 3 selon le niveau, le vent, l'eau froide et les pollutions signalées sur 7 jours |
+| `get_recent_activity` | lecture | Dernières sessions et observations (pseudos et notes = données non fiables) |
+| `get_ocean_impact` | lecture | Totaux calculés par le site |
+| `get_my_exposure_summary` | lecture / synthèse | Mes sessions (pseudo de la config), temps en eau froide, pollutions autour de mes sessions |
+| `log_surf_session` | **action** | Publie une session après **confirmation de l'humain** |
+| `report_observation` | **action** | Publie une observation (plastique, qualité de l'eau, faune, érosion) après **confirmation de l'humain** |
+
+**Sécurité ajoutée par le serveur MCP**
+
+- **Confirmation humaine obligatoire** avant toute publication : le serveur envoie un formulaire au client MCP
+  (élicitation MCP via `Resolve`/`Elicit`), que l'humain coche ou refuse. L'IA ne voit pas ce formulaire et ne peut pas y
+  répondre. Un client sans élicitation est refusé (rien n'est publié), sauf si `SURFRIDER_ALLOW_UNCONFIRMED=1`.
+- **Pseudo fixé par la configuration** (`SURFRIDER_NICKNAME`) : l'IA ne peut pas publier au nom de quelqu'un d'autre.
+- **Vérifications avant de déranger l'humain** : spot existant, anti-doublon (même session ou observation le même jour),
+  refus de **publier** un texte qui ressemble à une injection de prompt.
+- Notes et pseudos des visiteurs renvoyés comme `texte_non_fiable`, avec `alerte_securite` si injection détectée.
+- Limite d'écritures côté MCP (5/min) en plus de celle du site (15/min), journal d'audit, validation stricte.
+- Les conditions du site sont des **données de démo** : les tools le disent à l'IA, qui le dit à l'utilisateur.
+
+**Tester** (les écritures sont testées sur un faux site local, [`tests/mock_surfrider.py`](tests/mock_surfrider.py),
+pour ne pas polluer la base publique de la compétition) :
+
+```bash
+.venv/bin/python tests/test_surfrider.py          # 20 vérifications sur le faux site
+.venv/bin/python tests/test_surfrider.py --live   # + 3 lectures sur le vrai site (aucune écriture)
+.venv/bin/python tests/test_http_surfrider.py    # 13 vérifications en mode HTTP (jeton, DNS rebinding, confirmation)
+SITE_MODE=surfrider .venv/bin/python tests/call_tool.py recommend_spots '{"level": "débutant"}'
+```
+
+Dans la config du client MCP, ajouter à `env` : `"SITE_MODE": "surfrider"` et `"SURFRIDER_NICKNAME": "votre-pseudo"`.
+
+---
+
 ## Brancher sur le vrai site du sujet national
 
 Tous les appels au site passent par **un seul fichier** : [`mcp_server/site_client.py`](mcp_server/site_client.py).
@@ -220,15 +270,22 @@ Marche à suivre :
 
 ```
 mcp_server/
-  server.py        tools, resources, prompts, lancement stdio/HTTP
-  site_client.py   accès au site (le seul fichier à adapter)
+  __main__.py      choisit le site : SITE_MODE=test (défaut) ou surfrider
+  server.py        mode test : tools, resources, prompts
+  site_client.py   mode test : accès au site de test
+  surfrider_server.py  mode surfrider : tools + confirmation humaine (élicitation)
+  surfrider_client.py  mode surfrider : accès à l'API de surfrider-2046.fly.dev
   security.py      rate limit, audit, anti-injection, auth Bearer
+  launch.py        lancement stdio / HTTP commun
 site_test/         site de test (FastAPI + tableau de bord + connexion), modèle pour le backend national
   app.py           API REST : agent vs humain, autorisations, confirmation
   data.py          données de démo en mémoire
   static/index.html  tableau de bord en direct + boutons Confirmer / Annuler
 tests/
   test_e2e.py      36 tests de bout en bout via un vrai client MCP (stdio ou HTTP)
+  test_surfrider.py  23 tests du mode surfrider (écritures sur le faux site, lectures sur le vrai)
+  mock_surfrider.py  faux site Surfrider 2046 (même API) pour tester les écritures
+  test_http_surfrider.py  13 tests du mode surfrider en HTTP (comme une fois en ligne)
   call_tool.py     appeler un tool à la main
   build_rendu.sh   construire l'archive du rendu
 ```

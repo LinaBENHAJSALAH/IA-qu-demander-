@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -25,7 +26,10 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 async def main() -> None:
-    params = StdioServerParameters(command=sys.executable, args=["-m", "mcp_server"], cwd=str(ROOT))
+    # env explicite : sinon le SDK ne transmet qu'une liste réduite de variables
+    # (SITE_API_URL, SITE_AGENT_TOKEN... seraient ignorées).
+    params = StdioServerParameters(command=sys.executable, args=["-m", "mcp_server"], cwd=str(ROOT),
+                                   env=dict(os.environ))
     async with Client(params) as client:
         if len(sys.argv) < 2:
             print("TOOLS")

@@ -7,20 +7,17 @@ Lancement :
 
 from __future__ import annotations
 
-import argparse
-import os
 from datetime import date, timedelta
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, ValidationError
+from pydantic import Field
 
-from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from .security import (UNTRUSTED_NOTICE, BearerAuthMiddleware, audit, guarded, rejected_input_message,
-                       untrusted)
-from .site_client import SITE_PUBLIC_URL, SiteClient
+from .launch import run
+from .security import UNTRUSTED_NOTICE, AuditedMCPServer, guarded, untrusted
+from .site_client import SITE_PUBLIC_URL, SiteClient, SiteError
 
 # Moindre privilège : le serveur MCP agit avec le JETON D'AGENT d'un seul surfeur. C'est le site
 # (backend) qui en déduit l'identité et refuse tout accès aux données d'un autre surfeur.
@@ -38,25 +35,8 @@ Règles :
   ({SITE_PUBLIC_URL}). Tu ne peux pas le confirmer toi-même : prépare-le, puis donne-lui le lien.
 """
 
-class AuditedMCPServer(MCPServer):
-    """Le SDK valide les arguments AVANT d'appeler nos fonctions : sans cette surcharge,
-    une entrée malveillante rejetée (ex: spot_id='../../admin') n'apparaîtrait pas dans l'audit."""
-
-    async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
-        try:
-            return await super().call_tool(name, arguments, context)
-        except ToolError as exc:
-            cause = exc.__cause__
-            if isinstance(cause, ValidationError):
-                message, detail = rejected_input_message(name, cause.errors())
-                audit(actor(), name, arguments, "refusé", detail)
-                raise ToolError(message) from cause
-            if name not in {t.name for t in await self.list_tools()}:
-                audit(actor(), name, arguments, "refusé", "tool inconnu")
-            raise
-
-
 mcp = AuditedMCPServer(
+    actor=lambda: actor(),
     name="surf-milieu",
     title="Surf & Milieu (SurfWatch)",
     version="2.0.0",
@@ -74,10 +54,13 @@ Region = Literal["Pays basque", "Landes", "Gironde", "Bretagne", "Normandie"]
 Days = Annotated[int, Field(ge=1, le=365, description="Période analysée en jours, de 1 à 365 (ex: 7, 30).")]
 
 
-def actor() -> str:
-    """Pour le journal : l'identité renvoyée par le site (connue après le premier appel)."""
-    me = site.cached_me
-    return f"agent:{me['id']}" if me else "agent:(identité pas encore vérifiée)"
+async def actor() -> str:
+    """Pour le journal : l'identité VÉRIFIÉE par le site à partir du jeton d'agent
+    (demandée une seule fois, puis mise en cache)."""
+    try:
+        return f"agent:{(await site.me())['id']}"
+    except SiteError:
+        return "agent:(identité NON vérifiée : jeton refusé ou site injoignable)"
 
 
 # Seuils d'exposition (repris des seuils usuels de qualité des eaux de baignade)
@@ -376,30 +359,7 @@ def where_to_surf(region: str = "Landes", niveau: str = "intermédiaire") -> str
 # =================================================================== lancement
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Serveur MCP Surf & Milieu")
-    parser.add_argument("--http", action="store_true", help="Transport Streamable HTTP (sinon stdio)")
-    args = parser.parse_args()
-
-    if not args.http:
-        mcp.run("stdio")
-        return
-
-    import uvicorn
-    from mcp.server.transport_security import TransportSecuritySettings
-
-    token = os.environ.get("MCP_AUTH_TOKEN")
-    if not token:
-        raise SystemExit("MCP_AUTH_TOKEN est obligatoire en mode HTTP (au moins 16 caractères).")
-    host = os.environ.get("MCP_HOST", "127.0.0.1")
-    port = int(os.environ.get("PORT", "8000"))
-    allowed = [h.strip() for h in os.environ.get("MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
-    security = TransportSecuritySettings(
-        enable_dns_rebinding_protection=True,
-        allowed_hosts=allowed or [f"127.0.0.1:{port}", f"localhost:{port}"],
-        allowed_origins=[],
-    )
-    app = mcp.streamable_http_app(transport_security=security, host=host)
-    uvicorn.run(BearerAuthMiddleware(app, token), host=host, port=port, log_level="info")
+    run(mcp, "Serveur MCP Surf & Milieu (site de test SurfWatch)")
 
 
 if __name__ == "__main__":
