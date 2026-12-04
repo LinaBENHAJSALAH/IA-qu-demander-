@@ -63,7 +63,10 @@ def connect(url: str, token: str | None, **kw) -> Client:
 
 async def auth_tests(url: str) -> None:
     print(f"Accès à {url}")
-    async with httpx.AsyncClient(timeout=10) as h:
+    async with httpx.AsyncClient(timeout=60) as h:
+        page = await h.get(url.removesuffix("/mcp") + "/")
+        check(page.status_code == 200 and "log_surf_session" in page.text and "/mcp" in page.text,
+              "page d'accueil publique : outils et adresse affichés")
         body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
         r = await h.post(url, json=body)
         check(r.status_code == 401, f"sans jeton : refusé ({r.status_code})")

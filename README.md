@@ -151,7 +151,7 @@ Sur un hébergeur (Render, Railway, Fly.io…) : `MCP_HOST=0.0.0.0`, `PORT` four
 **Render (prêt à l'emploi)** : le fichier [`render.yaml`](render.yaml) décrit tout. Sur render.com : *New → Blueprint*,
 choisir ce dépôt, valider. Render génère le jeton `MCP_AUTH_TOKEN` (à lire dans *Environment*) et l'adresse publique
 est autorisée automatiquement (`RENDER_EXTERNAL_HOSTNAME`). `GET /health` répond `ok` sans jeton (contrôle de santé,
-réveil du serveur gratuit). Tester en ligne : `python tests/test_http_surfrider.py --url https://<app>.onrender.com/mcp` (le jeton est demandé, sans s'afficher).
+réveil du serveur gratuit) et `GET /` affiche une page d'accueil pour les humains (outils, comment brancher son IA). Tester en ligne : `python tests/test_http_surfrider.py --url https://<app>.onrender.com/mcp` (le jeton est demandé, sans s'afficher).
 
 | | Valeur |
 |---|---|
@@ -234,7 +234,7 @@ pour ne pas polluer la base publique de la compétition) :
 ```bash
 .venv/bin/python tests/test_surfrider.py          # 20 vérifications sur le faux site
 .venv/bin/python tests/test_surfrider.py --live   # + 3 lectures sur le vrai site (aucune écriture)
-.venv/bin/python tests/test_http_surfrider.py    # 13 vérifications en mode HTTP (jeton, DNS rebinding, confirmation)
+.venv/bin/python tests/test_http_surfrider.py    # 14 vérifications en mode HTTP (page d'accueil, jeton, DNS rebinding, confirmation)
 SITE_MODE=surfrider .venv/bin/python tests/call_tool.py recommend_spots '{"level": "débutant"}'
 ```
 
@@ -276,7 +276,8 @@ mcp_server/
   surfrider_server.py  mode surfrider : tools + confirmation humaine (élicitation)
   surfrider_client.py  mode surfrider : accès à l'API de surfrider-2046.fly.dev
   security.py      rate limit, audit, anti-injection, auth Bearer
-  launch.py        lancement stdio / HTTP commun
+  launch.py        lancement stdio / HTTP commun, pages publiques / et /health
+  landing.py       page d'accueil du serveur en ligne (générée à partir des vrais tools)
 site_test/         site de test (FastAPI + tableau de bord + connexion), modèle pour le backend national
   app.py           API REST : agent vs humain, autorisations, confirmation
   data.py          données de démo en mémoire
@@ -285,7 +286,7 @@ tests/
   test_e2e.py      36 tests de bout en bout via un vrai client MCP (stdio ou HTTP)
   test_surfrider.py  23 tests du mode surfrider (écritures sur le faux site, lectures sur le vrai)
   mock_surfrider.py  faux site Surfrider 2046 (même API) pour tester les écritures
-  test_http_surfrider.py  13 tests du mode surfrider en HTTP (comme une fois en ligne)
+  test_http_surfrider.py  14 tests du mode surfrider en HTTP (comme une fois en ligne)
   call_tool.py     appeler un tool à la main
   build_rendu.sh   construire l'archive du rendu
 ```

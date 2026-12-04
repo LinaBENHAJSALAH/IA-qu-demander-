@@ -37,18 +37,34 @@ def run(mcp: MCPServer, description: str) -> None:
         allowed_origins=[],
     )
     app = mcp.streamable_http_app(transport_security=security, host=host)
-    uvicorn.run(HealthCheck(BearerAuthMiddleware(app, token)), host=host, port=port, log_level="info")
+    uvicorn.run(PublicPages(BearerAuthMiddleware(app, token), mcp), host=host, port=port, log_level="info")
 
 
-class HealthCheck:
-    """GET /health -> 200 « ok », sans jeton : pour l'hébergeur (et pour réveiller le serveur)."""
+class PublicPages:
+    """Pages publiques, sans jeton : GET /health (hébergeur, réveil) et GET / (page d'accueil pour les humains).
+    Tout le reste, dont /mcp, passe par l'authentification."""
 
-    def __init__(self, app) -> None:
-        self.app = app
+    def __init__(self, app, mcp: MCPServer) -> None:
+        self.app, self.mcp = app, mcp
 
     async def __call__(self, scope, receive, send) -> None:
-        if scope["type"] == "http" and scope["path"] == "/health":
-            await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/plain")]})
-            await send({"type": "http.response.body", "body": b"ok"})
+        if scope["type"] == "http" and scope["method"] in ("GET", "HEAD") and scope["path"] in ("/", "/health"):
+            if scope["path"] == "/health":
+                body, ctype = b"ok", b"text/plain; charset=utf-8"
+            else:
+                from .landing import render
+
+                headers = dict(scope.get("headers") or [])
+                host = headers.get(b"host", b"localhost").decode("latin-1")
+                proto = headers.get(b"x-forwarded-proto", scope.get("scheme", "http").encode()).decode("latin-1")
+                # Sur Render, l'adresse officielle prime sur l'en-tête Host (qu'un visiteur peut falsifier).
+                base = (f"https://{os.environ['RENDER_EXTERNAL_HOSTNAME']}" if os.environ.get("RENDER_EXTERNAL_HOSTNAME")
+                        else f"{proto}://{host}")
+                body, ctype = (await render(self.mcp, base)).encode(), b"text/html; charset=utf-8"
+            await send({"type": "http.response.start", "status": 200, "headers": [
+                (b"content-type", ctype), (b"x-content-type-options", b"nosniff"),
+                (b"content-security-policy", b"default-src 'none'; style-src 'unsafe-inline'; "
+                                             b"script-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'")]})
+            await send({"type": "http.response.body", "body": body if scope["method"] == "GET" else b""})
             return
         await self.app(scope, receive, send)
