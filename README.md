@@ -151,7 +151,7 @@ Sur un hébergeur (Render, Railway, Fly.io…) : `MCP_HOST=0.0.0.0`, `PORT` four
 **Render (prêt à l'emploi)** : le fichier [`render.yaml`](render.yaml) décrit tout. Sur render.com : *New → Blueprint*,
 choisir ce dépôt, valider. Render génère le jeton `MCP_AUTH_TOKEN` (à lire dans *Environment*) et l'adresse publique
 est autorisée automatiquement (`RENDER_EXTERNAL_HOSTNAME`). `GET /health` répond `ok` sans jeton (contrôle de santé,
-réveil du serveur gratuit). Tester en ligne : `python tests/test_http_surfrider.py --url https://<app>.onrender.com/mcp --token <jeton>`.
+réveil du serveur gratuit). Tester en ligne : `python tests/test_http_surfrider.py --url https://<app>.onrender.com/mcp` (le jeton est demandé, sans s'afficher).
 
 | | Valeur |
 |---|---|

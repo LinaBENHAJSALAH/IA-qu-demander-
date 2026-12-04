@@ -6,7 +6,7 @@ Lance tout seul :
   - un serveur MCP HTTP branché sur le VRAI site (port 8012), utilisé en lecture seulement.
 
   python tests/test_http_surfrider.py
-  python tests/test_http_surfrider.py --url https://mon-serveur/mcp --token JETON   # serveur déjà en ligne (lectures)
+  python tests/test_http_surfrider.py --url https://mon-serveur/mcp   # serveur en ligne : le jeton est demandé
 """
 
 from __future__ import annotations
@@ -134,9 +134,21 @@ def mcp_env(site: str, port: int) -> dict[str, str]:
 def main() -> None:
     LOG.parent.mkdir(exist_ok=True)
     if "--url" in sys.argv:
-        url, token = sys.argv[sys.argv.index("--url") + 1], sys.argv[sys.argv.index("--token") + 1]
+        url = sys.argv[sys.argv.index("--url") + 1]
+        token = sys.argv[sys.argv.index("--token") + 1] if "--token" in sys.argv else ""
+        if not token or token.isupper():  # absent, ou exemple recopié tel quel (TON_JETON...)
+            import getpass
+            token = getpass.getpass("Colle le jeton MCP_AUTH_TOKEN (il ne s'affiche pas), puis Entrée : ").strip()
+            if not token:
+                raise SystemExit("Aucun jeton collé : copiez MCP_AUTH_TOKEN depuis Render > Environment et relancez.")
         asyncio.run(auth_tests(url))
-        asyncio.run(live_read_tests(url, token))
+        r = httpx.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+                       headers={"Authorization": f"Bearer {token}"}, timeout=60)
+        if r.status_code == 401:
+            check(False, "VOTRE jeton est refusé (401) : copiez MCP_AUTH_TOKEN depuis Render > Environment "
+                         "et collez-le quand le test le demande")
+        else:
+            asyncio.run(live_read_tests(url, token))
     else:
         procs = [start(["-m", "uvicorn", "tests.mock_surfrider:app", "--port", "8002"]),
                  start(["-m", "mcp_server", "--http"], mcp_env(MOCK, 8011)),
